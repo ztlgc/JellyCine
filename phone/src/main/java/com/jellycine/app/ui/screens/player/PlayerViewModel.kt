@@ -66,6 +66,24 @@ class PlayerViewModel @Inject constructor(
     companion object {
         private const val TAG = "PlayerViewModel"
         private const val MPV_FALLBACK_FIRST_FRAME_TIMEOUT_MS = 2_500L
+
+        // Live view models survive this screen being removed from composition
+        // (the nav entry and its ViewModelStore remain), so the nightly lock
+        // must pause them directly instead of relying on disposal.
+        private val activePlayers: MutableSet<PlayerViewModel> =
+            java.util.Collections.synchronizedSet(
+                java.util.Collections.newSetFromMap(
+                    java.util.WeakHashMap<PlayerViewModel, Boolean>()
+                )
+            )
+
+        fun pauseAllForCurfew() {
+            activePlayers.toList().forEach { it.pause() }
+        }
+    }
+
+    init {
+        activePlayers.add(this)
     }
 
     private val _playerState = MutableStateFlow(PlayerState())
@@ -1808,6 +1826,7 @@ class PlayerViewModel @Inject constructor(
 
     override fun onCleared() {
         super.onCleared()
+        activePlayers.remove(this)
         releasePlayer()
     }
 

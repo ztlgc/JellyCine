@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +33,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.jellycine.app.curfew.AppCurfew
 import com.jellycine.player.core.PlayerUtils
 import com.jellycine.player.core.RemoteTrailerUrl
 import androidx.compose.ui.platform.LocalConfiguration
@@ -171,6 +173,16 @@ fun InlineTrailerPlayer(
         } else if (!isVisible) {
             withContext(Dispatchers.Main) {
                 player.playWhenReady = false
+                player.pause()
+            }
+        }
+    }
+
+    // The nightly lock covers the app; mute the trailer as soon as it starts.
+    val curfewBlocked by AppCurfew.blocked.collectAsState()
+    LaunchedEffect(curfewBlocked) {
+        if (curfewBlocked) {
+            withContext(Dispatchers.Main) {
                 player.pause()
             }
         }

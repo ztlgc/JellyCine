@@ -22,6 +22,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.media3.common.util.UnstableApi
 import com.jellycine.app.locale.AppLanguageManager
 import com.jellycine.shared.ui.theme.JellyCineTheme
+import com.jellycine.app.ui.curfew.CurfewGate
 import com.jellycine.app.ui.navigation.AppNavigation
 import com.jellycine.app.ui.splash.SplashScreen
 import com.jellycine.app.ui.splash.SplashViewModel
@@ -83,14 +84,16 @@ class JellyCineActivity : ComponentActivity() {
                     val shouldShowSplash by splashViewModel.shouldShowSplash.collectAsState()
 
                     Box(modifier = Modifier.fillMaxSize()) {
-                        AppNavigation()
-                        if (shouldShowSplash) {
-                            SplashScreen(
-                                onSplashComplete = {
-                                    splashViewModel.onSplashComplete()
-                                }
-                            )
-                        } 
+                        CurfewGate {
+                            AppNavigation()
+                            if (shouldShowSplash) {
+                                SplashScreen(
+                                    onSplashComplete = {
+                                        splashViewModel.onSplashComplete()
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }

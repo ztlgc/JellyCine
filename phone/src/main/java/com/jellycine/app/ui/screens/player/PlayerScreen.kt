@@ -32,6 +32,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.util.UnstableApi
 import com.jellycine.shared.R
+import com.jellycine.app.curfew.AppCurfew
 import com.jellycine.app.ui.screens.player.PlayerViewModel
 import com.jellycine.data.model.AudioTranscodeMode
 import com.jellycine.data.model.BaseItemDto
@@ -84,6 +85,14 @@ fun PlayerScreen(
     val context = LocalContext.current
     val currentView = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    // The nightly lock covers the app; stop audio as soon as it starts.
+    val curfewBlocked by AppCurfew.blocked.collectAsState()
+    LaunchedEffect(curfewBlocked) {
+        if (curfewBlocked) {
+            viewModel.pause()
+        }
+    }
 
     // Consolidated UI state
     var uiState by remember { mutableStateOf(PlayerUiState()) }

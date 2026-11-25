@@ -673,4 +673,20 @@
     <string name="home_other_videos_empty">No home video libraries</string>
     <string name="search_load_failed">Unable to load search results</string>
     <string name="player_hold_speed_active">2× playback</string>
+    <string name="curfew_title">Bedtime</string>
+    <string name="curfew_message">JellyCine is unavailable from 00:00 to 06:30. Get some rest — the app will be ready in the morning.</string>
+    <string name="curfew_unlock_at">Available again at %1$s</string>
+    <string name="library_selection_count">%1$d selected</string>
+    <string name="library_select_all">Select all</string>
+    <string name="library_select_none">Deselect all</string>
+    <string name="library_selection_exit">Exit selection</string>
+    <string name="library_select">Select</string>
+    <string name="library_selected">Selected</string>
+    <string name="library_delete">Delete</string>
+    <string name="library_delete_title">Delete selected items?</string>
+    <string name="library_delete_message">%1$d item(s) will be permanently deleted from the server. This cannot be undone.</string>
+    <string name="library_delete_cancel">Cancel</string>
+    <string name="library_delete_done">Deleted %1$d item(s)</string>
+    <string name="library_delete_failed">Could not delete %1$d item(s)</string>
+    <string name="library_delete_partial">Deleted %1$d, failed %2$d</string>
 </resources>
