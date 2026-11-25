@@ -13,7 +13,9 @@ import com.jellycine.data.datastore.DataStoreProvider
 import com.jellycine.data.datastore.HomeSnapshotStore
 import com.jellycine.data.model.AudioTranscodeMode
 import com.jellycine.data.model.BaseItemDto
+import com.jellycine.data.model.BulkDeletionResult
 import com.jellycine.data.model.HomeLibrarySectionData
+import com.jellycine.data.model.isDeletableMedia
 import com.jellycine.data.model.MediaExtra
 import com.jellycine.data.model.PlaybackSegments
 import com.jellycine.data.model.PlaybackAuthContext
@@ -937,7 +939,7 @@ class MediaRepository(private val context: Context) {
     /** Capture the loaded item's session before leaving the detail route. */
     fun prepareVideoDeletion(item: BaseItemDto, expectedServerId: String?): (suspend () -> Result<Unit>)? {
         val itemId = item.id?.takeIf { it.isNotBlank() } ?: return null
-        if (item.isFolder == true || item.canDelete == false || !item.type.equals("Video", true)) return null
+        if (!item.isDeletableMedia()) return null
         val session = cachedSession ?: return null
         if (AuthSessionIds.buildServerId(session.baseUrl, session.userId) != expectedServerId) return null
         val snapshotKey = "${trimTrailingSlash(session.baseUrl)}|${session.userId}"
@@ -954,6 +956,40 @@ class MediaRepository(private val context: Context) {
             } catch (error: Exception) {
                 Result.failure(error)
             }
+        }
+    }
+
+    /**
+     * Deletes several library items through the same server endpoint as the detail page.
+     * Each item is attempted independently so one failure does not hide the others.
+     * Returns null when the session changed or nothing is deletable.
+     */
+    fun prepareItemDeletions(items: List<BaseItemDto>, expectedServerId: String?): (suspend () -> BulkDeletionResult)? {
+        val requestedIds = items.filter { it.isDeletableMedia() }.mapNotNull { it.id }.distinct()
+        if (requestedIds.isEmpty()) return null
+        val session = cachedSession ?: return null
+        if (AuthSessionIds.buildServerId(session.baseUrl, session.userId) != expectedServerId) return null
+        val snapshotKey = "${trimTrailingSlash(session.baseUrl)}|${session.userId}"
+        return {
+            val deletedIds = mutableListOf<String>()
+            val failedIds = mutableListOf<String>()
+            for (itemId in requestedIds) {
+                try {
+                    val response = session.api.deleteItem(itemId)
+                    if (response.isSuccessful) {
+                        deletedIds += itemId
+                        // Cache cleanup failure must not report a completed server deletion as failed.
+                        runCatching { homeSnapshotStore.removeItem(snapshotKey, itemId) }
+                    } else {
+                        failedIds += itemId
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    failedIds += itemId
+                }
+            }
+            BulkDeletionResult(requestedIds, deletedIds, failedIds)
         }
     }
 

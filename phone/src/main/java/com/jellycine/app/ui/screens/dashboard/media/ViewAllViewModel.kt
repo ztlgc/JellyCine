@@ -5,6 +5,9 @@ import com.jellycine.app.locale.userFacingError
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.jellycine.app.ui.screens.dashboard.favorites.FAVORITES_VIEW_ALL_PARENT_ID
+import com.jellycine.shared.playback.UserDataRefreshSignals
 import com.jellycine.data.repository.AwardsRepositoryProvider
 import com.jellycine.data.repository.MediaRepository
 import com.jellycine.data.repository.MediaRepositoryProvider
@@ -42,6 +46,16 @@ class ViewAllViewModel @Inject constructor(
     private val _items = MutableStateFlow<List<BaseItemDto>>(emptyList())
     val items: StateFlow<List<BaseItemDto>> = _items.asStateFlow()
 
+    /** Long-press multi-selection for this list only. */
+    private val _selection = MutableStateFlow(LibrarySelection())
+    val selection: StateFlow<LibrarySelection> = _selection.asStateFlow()
+    private val _deleting = MutableStateFlow(false)
+    val deleting: StateFlow<Boolean> = _deleting.asStateFlow()
+    private val _deleteOutcome = MutableStateFlow<LibraryDeletionSummary?>(null)
+    val deleteOutcome: StateFlow<LibraryDeletionSummary?> = _deleteOutcome.asStateFlow()
+    // Deletion outlives the screen so navigating away cannot leave a half-finished batch behind.
+    private val deletionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     private var currentPage = 0
     private val pageSize = 50
     private var totalItems = 0
@@ -57,6 +71,54 @@ class ViewAllViewModel @Inject constructor(
 
         if (currentRequestKey == requestKey && _items.value.isNotEmpty()) return
         loadItems(contentType, parentId, refresh = true, genreId = genreId)
+    }
+
+    fun beginSelection(item: BaseItemDto) { _selection.value = _selection.value.enter(item) }
+
+    fun toggleSelection(item: BaseItemDto) { _selection.value = _selection.value.toggle(item) }
+
+    fun selectAll(visible: List<BaseItemDto>) { _selection.value = _selection.value.selectAll(visible) }
+
+    fun clearSelection() { _selection.value = _selection.value.clearItems() }
+
+    fun cancelSelection() { _selection.value = LibrarySelection() }
+
+    fun consumeDeleteOutcome() { _deleteOutcome.value = null }
+
+    /** Same delete path as the detail page; successful ids leave every cached list immediately. */
+    fun deleteSelected(selected: List<BaseItemDto>) {
+        if (_deleting.value) return
+        val serverId = authRepository.getActiveSessionSnapshot().activeServerId
+        val targets = selected.filter { it.selectionId() != null }
+        if (serverId == null || targets.isEmpty()) {
+            _deleteOutcome.value = LibraryDeletionSummary(deleted = 0, failed = targets.size)
+            return
+        }
+        if (!::mediaRepository.isInitialized) mediaRepository = MediaRepositoryProvider.getInstance(context)
+        val operation = mediaRepository.prepareItemDeletions(targets, serverId) ?: run {
+            _deleteOutcome.value = LibraryDeletionSummary(deleted = 0, failed = targets.size)
+            return
+        }
+        _deleting.value = true
+        deletionScope.launch {
+            try {
+                val result = operation()
+                result.deletedIds.forEach { UserDataRefreshSignals.notifyItemDeleted(serverId, it) }
+                if (result.deletedIds.isNotEmpty()) {
+                    val ids = result.deletedIds.toSet()
+                    _items.value = _items.value.filterNot { it.id in ids }
+                    runCatching { LibraryCatalogCache.getInstance(context.cacheDir).removeItems(serverId, ids) }
+                }
+                _deleteOutcome.value = summarizeDeletion(result)
+                _selection.value = LibrarySelection()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                _deleteOutcome.value = LibraryDeletionSummary(deleted = 0, failed = targets.size)
+            } finally {
+                _deleting.value = false
+            }
+        }
     }
 
     fun loadItems(

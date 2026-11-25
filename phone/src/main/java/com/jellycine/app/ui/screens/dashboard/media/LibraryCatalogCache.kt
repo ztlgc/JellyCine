@@ -77,7 +77,14 @@ internal class LibraryCatalogCache(
         }
 
     suspend fun removeItem(serverId: String, itemId: String) =
-        updateSessionItems(serverId) { items -> items.filterNot { it.id == itemId } }
+        removeItems(serverId, listOf(itemId))
+
+    /** Remove a whole batch from every snapshot of one session, e.g. after a bulk deletion. */
+    suspend fun removeItems(serverId: String, itemIds: Collection<String>) {
+        if (itemIds.isEmpty()) return
+        val ids = itemIds.toSet()
+        updateSessionItems(serverId) { items -> items.filterNot { it.id in ids } }
+    }
 
     suspend fun updateRating(serverId: String, itemId: String, rating: Float?) =
         updateSessionItems(serverId) { items ->

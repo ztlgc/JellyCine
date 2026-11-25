@@ -31,8 +31,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -81,8 +83,12 @@ fun ViewAllScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val items by viewModel.items.collectAsStateWithLifecycle()
     val userDataRefreshEvent by UserDataRefreshSignals.refreshEvent.collectAsState()
+    val selection by viewModel.selection.collectAsStateWithLifecycle()
+    val deleting by viewModel.deleting.collectAsStateWithLifecycle()
+    val deleteOutcome by viewModel.deleteOutcome.collectAsStateWithLifecycle()
+    var confirmDelete by remember { mutableStateOf(false) }
 
-    BackHandler { onBackPressed() }
+    BackHandler { if (selection.active) viewModel.cancelSelection() else onBackPressed() }
 
     val context = LocalContext.current
     val screenWidthDp = containerWidthDp()
@@ -127,6 +133,7 @@ fun ViewAllScreen(
     var showSortSheet by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val coroutineScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     val resolvedTitle = title.takeIf { it.isNotBlank() } ?: stringResource(R.string.view_all_title)
     val filterSignature = remember(
         uiState.sortBy,
@@ -182,7 +189,12 @@ fun ViewAllScreen(
             .distinct()
             .sorted()
     }
-    val displayItems = remember(items, uiState.selectedGenres) {
+    val deletedItems by UserDataRefreshSignals.deletedItems.collectAsState()
+    val activeSessionId = remember(context) {
+        com.jellycine.data.repository.AuthRepositoryProvider.getInstance(context).getActiveSessionSnapshot().activeServerId
+    }
+    val deletedIds = deletedItems[activeSessionId].orEmpty()
+    val displayItems = remember(items, uiState.selectedGenres, deletedIds) {
         val filteredItems = if (uiState.selectedGenres.size > 1) {
             items.filter { item ->
                 val itemGenres = item.genres.orEmpty().toSet()
@@ -191,8 +203,9 @@ fun ViewAllScreen(
         } else {
             items
         }
-        filteredItems.distinctBy(::viewAllItemKey)
+        filteredItems.filterNot { it.id in deletedIds }.distinctBy(::viewAllItemKey)
     }
+    val selectableVisible = remember(displayItems) { selectableItems(displayItems) }
     val headerTotalCount = uiState.totalItems
     val headerCountText = if (headerTotalCount > 0) {
         stringResource(R.string.view_all_count, displayItems.size, headerTotalCount)
@@ -210,7 +223,18 @@ fun ViewAllScreen(
         viewModel.ensureItemsLoaded(contentType, parentId, genreId)
     }
 
+    LaunchedEffect(deleteOutcome) {
+        val outcome = deleteOutcome ?: return@LaunchedEffect
+        android.widget.Toast.makeText(context, context.getString(outcome.messageRes(), *outcome.messageArgs()),
+            android.widget.Toast.LENGTH_LONG).show()
+        viewModel.consumeDeleteOutcome()
+    }
+
     LaunchedEffect(userDataRefreshEvent, contentType, parentId, genreId) {
+        if (userDataRefreshEvent?.deleted == true) {
+            // Deleted rows disappear from the list above; do not reload the whole catalog for each.
+            return@LaunchedEffect
+        }
         if (userDataRefreshEvent == null || !contentType.includesSeriesItems()) {
             return@LaunchedEffect
         }
@@ -450,6 +474,19 @@ fun ViewAllScreen(
                                     items = displayItems,
                                     key = ::viewAllItemKey
                                 ) { item ->
+                                    val selectable = item.selectionId() != null
+                                    fun tap() {
+                                        when {
+                                            selection.active -> viewModel.toggleSelection(item)
+                                            else -> onItemClick(item)
+                                        }
+                                    }
+                                    val longPress = {
+                                        if (selectable) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            viewModel.beginSelection(item)
+                                        }
+                                    }
                                     if (isWatchedEpisodeViewAll) {
                                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                             LibraryItemCard(
@@ -457,7 +494,11 @@ fun ViewAllScreen(
                                                 mediaRepository = mediaRepository,
                                                 disableImageEnhancers = true,
                                                 watchedFeedStyle = true,
-                                                onClick = { onItemClick(item) }
+                                                selectionMode = selection.active,
+                                                selected = item.id in selection.ids,
+                                                selectable = selectable,
+                                                onClick = ::tap,
+                                                onLongClick = longPress
                                             )
                                         }
                                     } else {
@@ -466,7 +507,11 @@ fun ViewAllScreen(
                                             isTablet = isTablet,
                                             mediaRepository = mediaRepository,
                                             watchedViewAll = isWatchedViewAll,
-                                            onClick = { onItemClick(item) }
+                                            selectionMode = selection.active,
+                                            selected = item.id in selection.ids,
+                                            selectable = selectable,
+                                            onClick = ::tap,
+                                            onLongClick = longPress
                                         )
                                     }
                                 }
@@ -529,12 +574,29 @@ fun ViewAllScreen(
             }
         }
 
-        BackButton(
-            onClick = onBackPressed,
-            modifier = Modifier.align(Alignment.TopStart)
-        )
+        if (selection.active) {
+            Surface(color = Color.Black, modifier = Modifier.fillMaxWidth().statusBarsPadding().align(Alignment.TopCenter)) {
+                LibrarySelectionBar(
+                    count = selection.count,
+                    allSelected = selectableVisible.isNotEmpty() && selectableVisible.all { it.id in selection.ids },
+                    deleting = deleting,
+                    onExit = viewModel::cancelSelection,
+                    onToggleAll = {
+                        if (selectableVisible.isNotEmpty() && selectableVisible.all { it.id in selection.ids })
+                            viewModel.clearSelection()
+                        else viewModel.selectAll(selectableVisible)
+                    },
+                    onDelete = { confirmDelete = true }
+                )
+            }
+        } else {
+            BackButton(
+                onClick = onBackPressed,
+                modifier = Modifier.align(Alignment.TopStart)
+            )
+        }
 
-        if (usesCompactHeader) {
+        if (usesCompactHeader && !selection.active) {
             val numberFormat = java.text.NumberFormat.getIntegerInstance()
             CompactCatalogHeader(
                 title = resolvedTitle,
@@ -549,7 +611,7 @@ fun ViewAllScreen(
             )
         }
 
-        if (!isSeerrCatalog && !isWatchedEpisodeViewAll && !isAward) {
+        if (!isSeerrCatalog && !isWatchedEpisodeViewAll && !isAward && !selection.active) {
             val expanded by remember {
                 derivedStateOf { gridState.firstVisibleItemIndex == 0 }
             }
@@ -560,6 +622,17 @@ fun ViewAllScreen(
                 expanded = expanded,
                 hasActiveFilters = hasActiveFilters,
                 modifier = Modifier.align(Alignment.BottomEnd)
+            )
+        }
+
+        if (confirmDelete && selection.count > 0) {
+            LibraryDeleteDialog(
+                count = selection.count,
+                onConfirm = {
+                    confirmDelete = false
+                    viewModel.deleteSelected(displayItems.filter { it.id in selection.ids })
+                },
+                onDismiss = { confirmDelete = false }
             )
         }
 
@@ -601,7 +674,11 @@ internal fun PosterCard(
     mediaRepository: MediaRepository,
     watchedViewAll: Boolean = false,
     showSeerrBadge: Boolean = true,
-    onClick: () -> Unit = {}
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    selectable: Boolean = false,
+    onClick: () -> Unit = {},
+    onLongClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val disablePosterEnhancers = DisableEmbyPosterEnhancers()
@@ -656,13 +733,18 @@ internal fun PosterCard(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(2f / 3f),
+                .aspectRatio(2f / 3f)
+                .libraryItemInteractions(
+                    selected = selectionMode && selected,
+                    enabled = !selectionMode || selectable,
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                ),
             shape = RoundedCornerShape(if (isTablet) 18.dp else 16.dp),
             colors = CardDefaults.cardColors(
                 containerColor = Color.Transparent
             ),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-            onClick = onClick
+            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
         ) {
             Box(
                 modifier = Modifier.fillMaxSize()
@@ -753,6 +835,9 @@ internal fun PosterCard(
                     )
                 }
 
+                if (selectionMode) {
+                    SelectionMark(selected, selectable, Modifier.align(Alignment.TopStart).padding(6.dp))
+                }
             }
         }
 

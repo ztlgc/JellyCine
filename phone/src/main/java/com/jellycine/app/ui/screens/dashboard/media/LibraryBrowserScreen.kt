@@ -23,8 +23,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,14 +56,24 @@ fun LibraryBrowserScreen(
     val collectionContents by model.collectionItems.collectAsStateWithLifecycle()
     val collectionsLoading by model.collectionsLoading.collectAsStateWithLifecycle()
     val collectionsError by model.collectionsError.collectAsStateWithLifecycle()
+    val selection by model.selection.collectAsStateWithLifecycle()
+    val deleting by model.deleting.collectAsStateWithLifecycle()
+    val deleteOutcome by model.deleteOutcome.collectAsStateWithLifecycle()
     val refresh by UserDataRefreshSignals.refreshEvent.collectAsState()
     val deletedItems by UserDataRefreshSignals.deletedItems.collectAsState()
     val activeSessionId = com.jellycine.data.repository.AuthRepositoryProvider.getInstance(LocalContext.current)
         .getActiveSessionSnapshot().activeServerId
     val deletedIds = deletedItems[activeSessionId].orEmpty()
     val context = LocalContext.current
+    var confirmDelete by remember { mutableStateOf(false) }
     LaunchedEffect(libraryId) { model.open(libraryId) }
     LaunchedEffect(libraryId, refresh) { model.applyUserDataChange(refresh) }
+    LaunchedEffect(deleteOutcome) {
+        val outcome = deleteOutcome ?: return@LaunchedEffect
+        android.widget.Toast.makeText(context, context.getString(outcome.messageRes(), *outcome.messageArgs()),
+            android.widget.Toast.LENGTH_LONG).show()
+        model.consumeDeleteOutcome()
+    }
     var folderIds by rememberSaveable(libraryId) { mutableStateOf(listOf(libraryId)) }
     var folderNames by rememberSaveable(libraryId) { mutableStateOf(listOf(title)) }
     var group by rememberSaveable(libraryId, state.tab) { mutableStateOf<String?>(null) }
@@ -98,7 +110,8 @@ fun LibraryBrowserScreen(
             else -> onBack()
         }
     }
-    BackHandler { back() }
+    BackHandler { if (selection.active) model.cancelSelection() else back() }
+    LaunchedEffect(folderId, group) { model.cancelSelection() }
     val media = remember(state.items, contentType) { libraryMedia(state.items, contentType) }
     val grouped = state.tab in setOf(LibraryTab.GENRES, LibraryTab.TAGS) && group == null
     val collectionRoot = state.tab == LibraryTab.COLLECTIONS && group == null
@@ -146,22 +159,37 @@ fun LibraryBrowserScreen(
         if (state.tab == LibraryTab.COLLECTIONS && group != null) collections.firstOrNull { it.id == group }?.name ?: title else group ?: title
 
     Column(Modifier.fillMaxSize().background(Color(0xFF101114)).safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.library_back), tint = Color.White) }
-            Text(selectedTitle, color = Color.White, style = MaterialTheme.typography.headlineSmall,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            IconButton(onClick = { model.open(libraryId, refresh = true); folderRetry++ }, enabled = !busy) {
-                if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = LibraryBlue, strokeWidth = 2.dp)
-                else Icon(Icons.Default.Refresh, stringResource(R.string.library_refresh), tint = Color.White)
+        if (selection.active) {
+            val selectable = remember(display) { selectableItems(display) }
+            LibrarySelectionBar(
+                count = selection.count,
+                allSelected = selectable.isNotEmpty() && selectable.all { it.id in selection.ids },
+                deleting = deleting,
+                onExit = model::cancelSelection,
+                onToggleAll = {
+                    if (selectable.isNotEmpty() && selectable.all { it.id in selection.ids }) model.clearSelection()
+                    else model.selectAll(selectable)
+                },
+                onDelete = { confirmDelete = true }
+            )
+        } else {
+            Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.library_back), tint = Color.White) }
+                Text(selectedTitle, color = Color.White, style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                IconButton(onClick = { model.open(libraryId, refresh = true); folderRetry++ }, enabled = !busy) {
+                    if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = LibraryBlue, strokeWidth = 2.dp)
+                    else Icon(Icons.Default.Refresh, stringResource(R.string.library_refresh), tint = Color.White)
+                }
             }
-        }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
-            LibraryTab.entries.forEach { tab ->
-                Column(Modifier.heightIn(min = 48.dp).clickable { group = null; model.tab(tab) }.padding(horizontal = 8.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(stringResource(tab.label), color = if (state.tab == tab) LibraryBlue else Color(0xFFBABDC4))
-                    Spacer(Modifier.height(6.dp))
-                    Box(Modifier.width(30.dp).height(3.dp).background(if (state.tab == tab) LibraryBlue else Color.Transparent, RoundedCornerShape(3.dp)))
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+                LibraryTab.entries.forEach { tab ->
+                    Column(Modifier.heightIn(min = 48.dp).clickable { group = null; model.tab(tab) }.padding(horizontal = 8.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(stringResource(tab.label), color = if (state.tab == tab) LibraryBlue else Color(0xFFBABDC4))
+                        Spacer(Modifier.height(6.dp))
+                        Box(Modifier.width(30.dp).height(3.dp).background(if (state.tab == tab) LibraryBlue else Color.Transparent, RoundedCornerShape(3.dp)))
+                    }
                 }
             }
         }
@@ -174,6 +202,7 @@ fun LibraryBrowserScreen(
             listView = state.listView,
             hasFilters = state.genres.isNotEmpty() || state.watched != null,
             canShuffle = playable.isNotEmpty(),
+            selectionMode = selection.active,
             onSort = { sortSheet = true },
             onDirection = model::direction,
             onView = model::view,
@@ -221,16 +250,25 @@ fun LibraryBrowserScreen(
                     }
                 } else {
                     items(display.take(visibleCount), key = { it.id!! }) { item ->
-                        LibraryBrowserCard(item, state.listView) {
-                            when {
-                                collectionRoot -> group = item.id
-                                state.tab == LibraryTab.FOLDERS && (item.isFolder == true || item.type == "Folder" || item.type == "PhotoAlbum") -> {
-                                    folderIds = folderIds + item.id!!; folderNames = folderNames + item.name.orEmpty()
+                        LibraryBrowserCard(
+                            item = item,
+                            listView = state.listView,
+                            selectionMode = selection.active,
+                            selected = item.id in selection.ids,
+                            selectable = item.selectionId() != null,
+                            onClick = {
+                                when {
+                                    selection.active -> model.toggleSelection(item)
+                                    collectionRoot -> group = item.id
+                                    state.tab == LibraryTab.FOLDERS && (item.isFolder == true || item.type == "Folder" || item.type == "PhotoAlbum") -> {
+                                        folderIds = folderIds + item.id!!; folderNames = folderNames + item.name.orEmpty()
+                                    }
+                                    contentType == ContentType.HOME_MEDIA && item.isLibraryPlayable() -> onItemClick(item)
+                                    else -> onItemClick(item)
                                 }
-                                contentType == ContentType.HOME_MEDIA && item.isLibraryPlayable() -> onItemClick(item)
-                                else -> onItemClick(item)
-                            }
-                        }
+                            },
+                            onLongClick = { if (item.selectionId() != null) model.beginSelection(item) }
+                        )
                     }
                     if (visibleCount < display.size) item(span = { GridItemSpan(maxLineSpan) }) {
                         LaunchedEffect(visibleCount) { visibleCount += 60 }
@@ -239,6 +277,16 @@ fun LibraryBrowserScreen(
                 }
             }
         }
+    }
+    if (confirmDelete && selection.count > 0) {
+        LibraryDeleteDialog(
+            count = selection.count,
+            onConfirm = {
+                confirmDelete = false
+                model.deleteSelected(display.filter { it.id in selection.ids })
+            },
+            onDismiss = { confirmDelete = false }
+        )
     }
     if (sortSheet) ModalBottomSheet(onDismissRequest = { sortSheet = false }, containerColor = Color(0xFF101114),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -289,6 +337,7 @@ internal fun LibraryBrowserToolbar(
     listView: Boolean,
     hasFilters: Boolean,
     canShuffle: Boolean,
+    selectionMode: Boolean = false,
     onSort: () -> Unit,
     onDirection: () -> Unit,
     onView: () -> Unit,
@@ -328,7 +377,7 @@ internal fun LibraryBrowserToolbar(
                 maxLines = 1, softWrap = false,
                 modifier = Modifier.weight(1f).basicMarquee(iterations = Int.MAX_VALUE))
             Spacer(Modifier.width(8.dp))
-            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+            if (!selectionMode) CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Actions()
                 }
@@ -353,7 +402,11 @@ internal fun LibraryBrowserToolbar(
 @Composable
 private fun LibraryBrowserCard(
     item: BaseItemDto, listView: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    selectable: Boolean = false,
+    onLongClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val repository = remember(context) { MediaRepositoryProvider.getInstance(context) }
@@ -365,6 +418,7 @@ private fun LibraryBrowserCard(
     val folder = item.isFolder == true || item.type in setOf("Folder", "PhotoAlbum", "BoxSet", "Series")
     val video = !folder && (item.isLibraryPlayable() && item.type != "Audio")
     val rating = if (video) item.communityRating?.takeIf { it.isFinite() && it in 0f..10f } else null
+    val haptic = LocalHapticFeedback.current
     @Composable fun Artwork(modifier: Modifier) {
         Box(modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xFF22252A)), contentAlignment = Alignment.Center) {
             if (image != null) AsyncImage(image, item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -386,9 +440,18 @@ private fun LibraryBrowserCard(
                 modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).size(16.dp))
             if (item.userData?.played == true) Icon(Icons.Default.CheckCircle, null, tint = LibraryBlue,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).size(16.dp))
+            if (selectionMode) SelectionMark(selected, selectable, Modifier.align(Alignment.TopStart).padding(6.dp))
         }
     }
-    if (listView) Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    val interaction = Modifier.libraryItemInteractions(
+        selected = selectionMode && selected,
+        enabled = !selectionMode || selectable,
+        onClick = onClick,
+        onLongClick = {
+            if (selectionMode) onClick() else { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onLongClick() }
+        }
+    )
+    if (listView) Row(interaction.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Artwork(Modifier.width(60.dp).height(84.dp))
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(item.name.orEmpty(), color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -396,7 +459,7 @@ private fun LibraryBrowserCard(
                 item.runTimeTicks?.let { stringResource(R.string.library_minutes, it / 600000000L) }).joinToString(" · ")
             Text(detail, color = Color.Gray, style = MaterialTheme.typography.bodySmall)
         }
-    } else Column(Modifier.clickable(onClick = onClick)) {
+    } else Column(interaction) {
         Artwork(Modifier.fillMaxWidth().aspectRatio(if (item.type in setOf("Video", "Folder", "PhotoAlbum")) 4f / 3 else 2f / 3))
         Text(item.name.orEmpty(), color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))

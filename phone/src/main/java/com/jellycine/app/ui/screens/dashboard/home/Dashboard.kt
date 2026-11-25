@@ -39,6 +39,7 @@ import com.jellycine.app.download.DownloadRepositoryProvider
 import com.jellycine.shared.preferences.Preferences
 import com.jellycine.shared.util.image.JellyfinPosterImage
 import com.jellycine.shared.ui.components.common.*
+import com.jellycine.app.ui.screens.dashboard.media.libraryItemInteractions
 import com.jellycine.data.model.BaseItemDto
 import com.jellycine.data.model.HomeLibrarySectionData
 import com.jellycine.data.model.PersistedHomeSnapshot
@@ -2974,7 +2975,11 @@ internal fun LibraryItemCard(
     disableImageEnhancers: Boolean = false,
     useLandscapeLayout: Boolean = false,
     watchedFeedStyle: Boolean = false,
-    onClick: () -> Unit = {}
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    selectable: Boolean = false,
+    onClick: () -> Unit = {},
+    onLongClick: () -> Unit = {}
 ) {
     val stableItem = remember(item.id, item.userData) { StableBaseItem.from(item) }
     val useWatchedEpisodeImage = watchedFeedStyle && item.type == "Episode"
@@ -3004,13 +3009,18 @@ internal fun LibraryItemCard(
         Card(
             modifier = Modifier
                 .width(cardWidth)
-                .height(imageHeight),
+                .height(imageHeight)
+                .libraryItemInteractions(
+                    selected = selectionMode && selected,
+                    enabled = !selectionMode || selectable,
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                ),
             shape = RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(
                 containerColor = Color.Transparent
             ),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            onClick = onClick
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Box(
                 modifier = Modifier.fillMaxSize()
@@ -3075,6 +3085,13 @@ internal fun LibraryItemCard(
                     )
                 }
 
+                if (selectionMode) {
+                    com.jellycine.app.ui.screens.dashboard.media.SelectionMark(
+                        selected = selected,
+                        selectable = selectable,
+                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                    )
+                }
             }
         }
 
