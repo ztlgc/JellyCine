@@ -85,6 +85,10 @@ fun PlayerScreen(
     val currentView = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.releasePlayer() }
+    }
+
     // Consolidated UI state
     var uiState by remember { mutableStateOf(PlayerUiState()) }
     var lifecycle by remember { mutableStateOf(Lifecycle.Event.ON_CREATE) }

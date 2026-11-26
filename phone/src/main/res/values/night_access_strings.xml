@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="night_access_title">Time to rest</string>
+    <string name="night_access_schedule">Unavailable daily from 00:00 to 07:00</string>
+    <string name="night_access_message">The app will be available again at 07:00. Have a good night.</string>
+    <string name="night_access_exit">Exit app</string>
+</resources>

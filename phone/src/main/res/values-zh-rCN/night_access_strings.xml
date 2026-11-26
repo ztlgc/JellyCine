@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="night_access_title">该休息了</string>
+    <string name="night_access_schedule">每天 00:00–07:00 暂停使用</string>
+    <string name="night_access_message">早上 07:00 后即可继续使用，祝你晚安。</string>
+    <string name="night_access_exit">退出应用</string>
+</resources>

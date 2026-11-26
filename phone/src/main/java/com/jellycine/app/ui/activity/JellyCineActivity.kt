@@ -20,7 +20,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.media3.common.util.UnstableApi
+import com.jellycine.app.access.NightAccessMonitor
+import com.jellycine.app.cast.CastController
 import com.jellycine.app.locale.AppLanguageManager
+import com.jellycine.app.player.mpv.MpvWarmPool
+import com.jellycine.app.ui.access.NightAccessScreen
 import com.jellycine.shared.ui.theme.JellyCineTheme
 import com.jellycine.app.ui.navigation.AppNavigation
 import com.jellycine.app.ui.splash.SplashScreen
@@ -32,6 +36,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 @UnstableApi
 @AndroidEntryPoint
 class JellyCineActivity : ComponentActivity() {
+
+    private var isNightRestricted by mutableStateOf(false)
+    private val nightAccessMonitor by lazy {
+        NightAccessMonitor(this) { restricted ->
+            if (restricted && !isNightRestricted) {
+                CastController.disconnect(this)
+                MpvWarmPool.release()
+            }
+            isNightRestricted = restricted
+        }
+    }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -51,7 +66,7 @@ class JellyCineActivity : ComponentActivity() {
         }
         super.onCreate(stateForCurrentProcess)
         AppLanguageManager.followSystemLanguage(this)
-        requestNotificationPermission()
+        nightAccessMonitor.refresh()
 
         val firstComposeCommitted = AtomicBoolean(false)
         splashScreen.setKeepOnScreenCondition {
@@ -80,23 +95,43 @@ class JellyCineActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    val splashViewModel: SplashViewModel = hiltViewModel()
-                    val shouldShowSplash by splashViewModel.shouldShowSplash.collectAsState()
+                    if (isNightRestricted) {
+                        NightAccessScreen(onExit = ::finishAndRemoveTask)
+                    } else {
+                        val splashViewModel: SplashViewModel = hiltViewModel()
+                        val shouldShowSplash by splashViewModel.shouldShowSplash.collectAsState()
 
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        AppNavigation()
-                        AppUpdateDialog()
-                        if (shouldShowSplash) {
-                            SplashScreen(
-                                onSplashComplete = {
-                                    splashViewModel.onSplashComplete()
-                                }
-                            )
-                        } 
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AppNavigation()
+                            AppUpdateDialog()
+                            if (shouldShowSplash) {
+                                SplashScreen(
+                                    onSplashComplete = {
+                                        splashViewModel.onSplashComplete()
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        nightAccessMonitor.start()
+        super.onStart()
+    }
+
+    override fun onResume() {
+        nightAccessMonitor.refresh()
+        super.onResume()
+        if (!isNightRestricted) requestNotificationPermission()
+    }
+
+    override fun onStop() {
+        nightAccessMonitor.stop()
+        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

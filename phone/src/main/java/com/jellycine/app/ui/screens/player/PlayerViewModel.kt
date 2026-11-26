@@ -39,7 +39,9 @@ import com.jellycine.player.core.PlayerTrack
 import com.jellycine.player.core.PlayerUtils
 import com.jellycine.player.core.RemoteTrailerUrl
 import com.jellycine.player.preferences.PlayerPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -114,6 +116,7 @@ class PlayerViewModel @Inject constructor(
     private var hasRenderedFirstFrame = false
     private var mpvExternalSubtitleUrls: Map<Int, String> = emptyMap()
     private var remotePlaybackRequestKey: String? = null
+    private var initializationJob: Job? = null
     private var watchHistoryStore: VideoWatchHistoryStore? = null
     private val watchTracker = VideoWatchTracker(
         monotonicMs = { SystemClock.elapsedRealtime() },
@@ -177,11 +180,12 @@ class PlayerViewModel @Inject constructor(
         forcedPlayerEngine: String? = null,
         continueWatchSession: Boolean = false
     ) {
+        initializationJob?.cancel()
         val trackingGeneration = ++watchTrackingGeneration
         val openedAtMs = System.currentTimeMillis()
         if (!continueWatchSession) watchTracker.close()
         watchCheckpointJob?.cancel()
-        viewModelScope.launch {
+        initializationJob = viewModelScope.launch {
             try {
                 _playerState.value = _playerState.value.copy(
                     isLoading = true,
@@ -213,6 +217,7 @@ class PlayerViewModel @Inject constructor(
                     ?: playerPreferences.getPreferredSubtitleStreamIndex(mediaId)
                 val isVideoTranscodingAllowed = isVideoTranscodingAllowedForUser()
                 val isAudioTranscodingAllowed = isAudioTranscodingAllowedForUser()
+                ensureActive()
                 val audioTranscodeMode = if (isAudioTranscodingAllowed) {
                     playerPreferences.getAudioTranscodeMode()
                 } else {
@@ -265,6 +270,7 @@ class PlayerViewModel @Inject constructor(
                 } else {
                     mediaRepository.getItemById(mediaId).getOrNull()
                 }
+                ensureActive()
                 currentItemDetails = itemDetails
                 if (itemDetails?.type.equals("Video", ignoreCase = true)) {
                     // Statistics must not prevent playback if preferences cannot be read.
@@ -373,6 +379,7 @@ class PlayerViewModel @Inject constructor(
                         subtitleStreamIndex = activePreferredSubtitleStreamIndex,
                         audioTranscodeMode = audioTranscodeMode
                     )
+                    ensureActive()
                     if (playbackInfoResult.isFailure) {
                         val error = playbackInfoResult.exceptionOrNull()?.message ?: "Failed to get playback info"
                         _playerState.value = _playerState.value.copy(isLoading = false, error = error)
@@ -413,6 +420,7 @@ class PlayerViewModel @Inject constructor(
                         playbackInfo = playbackInfo,
                         includeAccessToken = isMpvPlayback()
                     )
+                    ensureActive()
                     if (playbackRequestResult.isFailure) {
                         val error = playbackRequestResult.exceptionOrNull()?.message ?: "Failed to get playback request"
                         _playerState.value = _playerState.value.copy(isLoading = false, error = error)
@@ -464,6 +472,7 @@ class PlayerViewModel @Inject constructor(
                     streamingMediaItem
                 }
 
+                ensureActive()
                 playbackSession = PlaybackSessionContext(
                     mediaId = mediaId,
                     playSessionId = sessionPlaySessionId,
@@ -582,7 +591,10 @@ class PlayerViewModel @Inject constructor(
                     helper = spatializerHelper
                 )
 
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                ensureActive()
                 Log.e(TAG, "Player initialization failed", e)
                 _playerState.value = _playerState.value.copy(
                     isLoading = false,
@@ -599,10 +611,10 @@ class PlayerViewModel @Inject constructor(
         title: String? = null,
         startPlayback: Boolean = true
     ) {
-        viewModelScope.launch {
+        releasePlayer()
+        initializationJob = viewModelScope.launch {
             try {
                 val mediaTitle = title?.takeIf { it.isNotBlank() } ?: context.getString(R.string.ui_trailer)
-                releasePlayer()
                 remotePlaybackRequestKey = mediaId
                 _playerState.value = PlayerState(
                     isLoading = true,
@@ -623,6 +635,7 @@ class PlayerViewModel @Inject constructor(
                 playbackReporter.updateSession(playbackSession)
 
                 val playbackStream = RemoteTrailerUrl.resolve(remoteUrl)
+                ensureActive()
                 if (remotePlaybackRequestKey != mediaId) return@launch
                 fun mediaSource(url: String, mimeType: String?) =
                     PlayerUtils.createStreamingMediaSource(
@@ -667,7 +680,10 @@ class PlayerViewModel @Inject constructor(
                 }
 
                 applyStartMaximizedSetting(context)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                ensureActive()
                 Log.e(TAG, "Remote trailer initialization failed", e)
                 _playerState.value = _playerState.value.copy(
                     isLoading = false,
@@ -1240,6 +1256,8 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun releasePlayer(keepWatchSession: Boolean = false) {
+        initializationJob?.cancel()
+        initializationJob = null
         watchCheckpointJob?.cancel()
         watchCheckpointJob = null
         watchTracker.setPlaying(false)

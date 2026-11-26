@@ -9,6 +9,9 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.lifecycle.lifecycleScope
+import com.jellycine.app.access.NightAccessPolicy
+import com.jellycine.app.ui.activity.JellyCineActivity
+import java.time.ZonedDateTime
 import com.jellycine.player.discord.DiscordRpcManager
 import kotlinx.coroutines.launch
 
@@ -18,6 +21,7 @@ class DiscordAuthActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (redirectDuringNight()) return
 
         if (handleCallbackIfPresent(intent)) return
 
@@ -29,17 +33,28 @@ class DiscordAuthActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (redirectDuringNight()) return
         handleCallbackIfPresent(intent)
     }
 
     override fun onResume() {
         super.onResume()
+        if (isFinishing || redirectDuringNight()) return
         if (hasResumedOnce) {
             if (intent?.data?.scheme != "jellycine") {
                 finish()
             }
         }
         hasResumedOnce = true
+    }
+
+    private fun redirectDuringNight(): Boolean {
+        if (!NightAccessPolicy.isRestricted(ZonedDateTime.now())) return false
+        startActivity(Intent(this, JellyCineActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        })
+        finish()
+        return true
     }
 
     private fun handleCallbackIfPresent(intent: android.content.Intent?): Boolean {
